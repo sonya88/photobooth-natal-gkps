@@ -226,7 +226,7 @@ button{font:inherit;cursor:pointer}
       <select id="sCam"><option value="">Default</option></select>
     </div>
     <label class="check"><input type="checkbox" id="sMirror"> Mirror (seperti cermin)</label>
-    <label class="check"><input type="checkbox" id="sVideo"> Rekam juga video cuplikan (±4 detik per foto, dalam frame)</label>
+    <label class="check"><input type="checkbox" id="sVideo"> Rekam juga video cuplikan (5 detik per foto, video akhir 15 detik)</label>
     <label class="check"><input type="checkbox" id="sBackup"> Simpan juga salinan otomatis ke komputer ini</label>
     <div class="srow">
       <button id="btnTest" class="ghost">Tes Koneksi</button>
@@ -809,8 +809,8 @@ function shutter(){ beep(1800, .05, 'square', .12); setTimeout(() => beep(900, .
 
 /* ---------- alur foto ---------- */
 /* ---------- video cuplikan ---------- */
-const CLIP_SEC = 4;   // panjang cuplikan per foto (detik terakhir sebelum jepret)
-const CLIP_LOOPS = 4; // cuplikan diputar ulang sebanyak ini di video akhir (4 detik x 4 = 16 detik)
+const CLIP_SEC = 5;   // panjang cuplikan per foto (detik)
+const CLIP_LOOPS = 3; // cuplikan diputar ulang sebanyak ini di video akhir (5 detik x 3 = 15 detik, berapa pun jumlah fotonya)
 const VID_MIME = (() => {
   if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
   return ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
@@ -822,11 +822,13 @@ function startRec(src, bps){
   try { rec = new MediaRecorder(src, {mimeType: VID_MIME, videoBitsPerSecond: bps || 3000000}); } catch (e) { return null; }
   rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
   rec.start(250);
-  return {stop: () => new Promise(res => {
+  return {t0, stop: () => new Promise(res => {
     rec.onstop = () => res({blob: new Blob(chunks, {type: VID_MIME.split(';')[0]}), ms: performance.now() - t0});
     try { rec.stop(); } catch (e) { res(null); }
   })};
 }
+// sisa waktu rekam setelah jepret supaya cuplikan genap CLIP_SEC detik (mis. timer 3s -> lanjut rekam 2s)
+const clipRest = (rec, base) => rec ? Math.max(base, CLIP_SEC*1000 + 150 - (performance.now() - rec.t0)) : base;
 async function stopClip(rec, i){
   if (!rec) { clips[i] = null; return; }
   const c = await rec.stop();
@@ -859,7 +861,7 @@ async function makeLiveVideo(){
   const rec = startRec(cv.captureStream(30), 1800000);
   if (!rec) return null;
   let on = true; (function loop(){ if (!on) return; draw(); requestAnimationFrame(loop); })();
-  // durasi pas: CLIP_SEC x CLIP_LOOPS (mis. 4 x 4 = 16 detik), waktu seek ikut dihitung
+  // durasi pas: CLIP_SEC x CLIP_LOOPS (5 x 3 = 15 detik), waktu seek ikut dihitung
   const cycle = CLIP_SEC*1000, t0 = performance.now();
   for (let k = 0; k < CLIP_LOOPS; k++) { if (k) await restart(); await wait(t0 + (k + 1)*cycle - performance.now()); }
   on = false;
@@ -887,7 +889,7 @@ async function shoot(){
     await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
     photos[i] = snap(); shutter();
     const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
-    await wait(i < n - 1 ? 900 : 500);
+    await wait(clipRest(rec, i < n - 1 ? 900 : 500));
     await stopClip(rec, i);
   }
   mode = 'review'; liveIndex = -1; render(); updateFilterThumbs(); setUI();
@@ -902,7 +904,7 @@ async function retakeOne(i){
   await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
   photos[i] = snap(); shutter();
   const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
-  await wait(500);
+  await wait(clipRest(rec, 500));
   await stopClip(rec, i);
   mode = 'review'; liveIndex = -1; render(); updateFilterThumbs(); setUI();
   prep = {key: null, job: null}; prepVideo(300);
