@@ -45,6 +45,13 @@ button{font:inherit;cursor:pointer}
 .frame span{display:block;margin-top:5px}
 .frame:hover{border-color:rgba(246,210,122,.4)}
 .frame.on{border-color:var(--gold);background:rgba(246,210,122,.12)}
+.fold>summary{list-style:none;display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none;margin-bottom:8px;padding:6px 0}
+.fold>summary::-webkit-details-marker{display:none}
+.fold>summary .lbl{margin:0}
+.fold>summary .cur{margin-left:auto;font-size:12px;font-weight:700;color:var(--gold)}
+.fold>summary::after{content:'▾';font-size:14px;color:var(--muted);transition:transform .2s}
+.fold:not([open])>summary::after{transform:rotate(-90deg)}
+.fold:not([open])>summary{margin-bottom:0}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
 .seg{display:flex;background:rgba(0,0,0,.25);border-radius:10px;padding:3px}
 .seg button{flex:1;border:0;background:none;color:var(--cream);padding:9px 0;border-radius:8px;font-weight:700}
@@ -131,15 +138,15 @@ button{font:inherit;cursor:pointer}
       <button id="btnSettings" class="icon" title="Pengaturan">⚙</button>
     </header>
 
-    <div class="group">
-      <label>Pilih Frame</label>
+    <details class="group fold" id="foldFrame" open>
+      <summary><span class="lbl">Pilih Frame</span><span class="cur" id="curFrame"></span></summary>
       <div id="frames" class="frames"></div>
-    </div>
+    </details>
 
-    <div class="group">
-      <label>Filter</label>
+    <details class="group fold" id="foldFilter" open>
+      <summary><span class="lbl">Filter</span><span class="cur" id="curFilter"></span></summary>
       <div id="filters" class="filters"></div>
-    </div>
+    </details>
 
     <div class="group">
       <span class="lbl">Jumlah Foto</span>
@@ -695,6 +702,11 @@ function buildFilterThumbs(){
     b.append(c, sp); b.onclick = () => selectFilter(f.id); box.append(b);
   });
 }
+function showCurrent(){ $('#curFrame').textContent = themeById(settings.theme).name; $('#curFilter').textContent = filterById(settings.filter).name; }
+['foldFrame', 'foldFilter'].forEach(id => {
+  const d = $('#' + id); if (settings[id] === false) d.open = false;
+  d.addEventListener('toggle', () => { settings[id] = d.open; saveLS(); if (d.open && id === 'foldFilter') updateFilterThumbs(); });
+});
 function updateFilterThumbs(){
   const src = photos[0] || (video.readyState >= 2 ? video : null);
   if (!src) return;
@@ -703,7 +715,7 @@ function updateFilterThumbs(){
 }
 function selectFilter(id){
   settings.filter = id; saveLS();
-  document.querySelectorAll('.filt').forEach(b => b.classList.toggle('on', b.dataset.id === id));
+  document.querySelectorAll('.filt').forEach(b => b.classList.toggle('on', b.dataset.id === id)); showCurrent();
   render();
 }
 
@@ -721,7 +733,7 @@ function buildThumbs(){
 }
 function selectTheme(id){
   settings.theme = id; saveLS();
-  document.querySelectorAll('.frame').forEach((b, i) => b.classList.toggle('on', THEMES[i].id === id));
+  document.querySelectorAll('.frame').forEach((b, i) => b.classList.toggle('on', THEMES[i].id === id)); showCurrent();
   render();
 }
 
@@ -901,7 +913,7 @@ document.addEventListener('keydown', e => {
 
 /* ---------- start ---------- */
 (async function init(){
-  buildFilterThumbs(); setUI(); buildThumbs(); render();
+  buildFilterThumbs(); setUI(); buildThumbs(); showCurrent(); render();
   try {
     await Promise.all([logosReady(), ...['120px "Great Vibes"','800 56px "Playfair Display"','italic 500 40px "Playfair Display"','700 30px Montserrat','800 27px Montserrat','600 22px Montserrat'].map(f => document.fonts.load(f))]);
   } catch(e){}
