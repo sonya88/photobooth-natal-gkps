@@ -215,9 +215,11 @@ button{font:inherit;cursor:pointer}
 
 <script>
 /* ================== KONFIGURASI ================== */
-// Tempel URL Web App Apps Script di sini (atau isi lewat tombol ⚙ di aplikasi)
-const DEFAULT_API_URL = '';
-const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1jcdx6RnF1aIRlnVfdTNh3sLSgtU0NE4Y?usp=sharing';
+// >>> CUKUP UBAH BARIS INI <<<
+// Tempel URL Web App Apps Script (yang berakhiran /exec) di antara tanda kutip.
+// Kalau sudah diisi, semua perangkat langsung bisa upload ke Drive tanpa setting apa pun.
+const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycby67K66MPImKGziZCvbliwraaPO8MElY71JpZspOXW-f5WcXj4kj_pd6FjqL5LXQsfVkw/exec';
+const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1S3e-Z915d4XWmbtXABo_70L6nZ8Hp8SQ?usp=drive_link';
 const TEXT = {
   top:    'NATAL 2026',
   script: 'Merry Christmas',
@@ -235,6 +237,7 @@ const LS_KEY = 'pbNatalGKPS2026';
 
 let settings = Object.assign({api: DEFAULT_API_URL, mirror: true, timer: 3, layout: 1, theme: 'golden', deviceId: '', backup: false, filter: 'normal', facing: 'user'}, loadLS());
 const qp = new URLSearchParams(location.search);
+if (DEFAULT_API_URL) settings.api = DEFAULT_API_URL; // URL di script selalu dipakai, abaikan isian lama di perangkat
 if (qp.get('api')) settings.api = qp.get('api');
 function loadLS(){ try { return JSON.parse(localStorage.getItem(LS_KEY)) || {}; } catch(e){ return {}; } }
 function saveLS(){ try { localStorage.setItem(LS_KEY, JSON.stringify(settings)); } catch(e){} }
