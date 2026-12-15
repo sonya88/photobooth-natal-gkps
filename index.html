@@ -146,6 +146,11 @@ button{font:inherit;cursor:pointer}
       <div class="seg" id="segLayout"><button data-v="1">1</button><button data-v="2">2</button><button data-v="3">3</button><button data-v="4">4</button><button data-v="6">6</button></div>
     </div>
 
+    <div class="group">
+      <span class="lbl">Tampilan Kamera</span>
+      <div class="seg" id="segFit"><button data-v="contain">Utuh (tanpa zoom)</button><button data-v="cover">Penuh</button></div>
+    </div>
+
     <div class="row">
       <div><span class="lbl">Kamera</span>
         <div class="camrow"><button id="btnFlip" class="ghost">🔄 Depan/Belakang</button></div>
@@ -221,7 +226,8 @@ button{font:inherit;cursor:pointer}
 const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycby67K66MPImKGziZCvbliwraaPO8MElY71JpZspOXW-f5WcXj4kj_pd6FjqL5LXQsfVkw/exec';
 const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1S3e-Z915d4XWmbtXABo_70L6nZ8Hp8SQ?usp=drive_link';
 const TEXT = {
-  top:    'NATAL 2026',
+  top:    'NATAL NAMAPOSO GKPS KARAWANG',
+  date:   'SABTU, 19 DESEMBER 2026',
   script: 'Merry Christmas',
   title:  'CHRIST IN EVERY SEASON',
   sub:    'He Is Faithful Through It All',
@@ -232,10 +238,10 @@ const AUTO_CLOSE_SEC = 90;
 
 const $ = s => document.querySelector(s);
 const W = 1200, H = 1800;
-const PHOTO = {x: 90, y: 215, w: 1020, h: 1125};
+const PHOTO = {x: 90, y: 240, w: 1020, h: 1100};
 const LS_KEY = 'pbNatalGKPS2026';
 
-let settings = Object.assign({api: DEFAULT_API_URL, mirror: true, timer: 3, layout: 1, theme: 'golden', deviceId: '', backup: false, filter: 'normal', facing: 'user'}, loadLS());
+let settings = Object.assign({api: DEFAULT_API_URL, mirror: true, timer: 3, layout: 1, theme: 'golden', deviceId: '', backup: false, filter: 'normal', facing: 'user', fit: 'contain'}, loadLS());
 const qp = new URLSearchParams(location.search);
 if (DEFAULT_API_URL) settings.api = DEFAULT_API_URL; // URL di script selalu dipakai, abaikan isian lama di perangkat
 if (qp.get('api')) settings.api = qp.get('api');
@@ -582,8 +588,12 @@ function drawText(ctx, th){
   shadow(ctx, t.glow, 14);
   // atas
   ctx.font = '700 26px Montserrat, sans-serif'; setLS(ctx, '12px'); ctx.fillStyle = t.name;
-  ctx.fillText(TEXT.top, cx + 6, 172);
-  star(ctx, cx - 185, 163, 10, t.accent); star(ctx, cx + 185, 163, 10, t.accent);
+  ctx.font = '800 27px Montserrat, sans-serif'; setLS(ctx, '4px');
+  fitText(ctx, TEXT.top, 640, cx + 2, 165);
+  ctx.font = '600 22px Montserrat, sans-serif'; setLS(ctx, '5px'); ctx.fillStyle = t.sub;
+  ctx.fillText(TEXT.date, cx + 2, 206);
+  const dw = ctx.measureText(TEXT.date).width/2 + 28;
+  star(ctx, cx - dw, 198, 9, t.accent); star(ctx, cx + dw, 198, 9, t.accent);
   // bawah
   setLS(ctx, '0px'); ctx.font = '120px "Great Vibes", cursive'; ctx.fillStyle = t.script;
   fitText(ctx, TEXT.script, 760, cx, 1474);
@@ -619,7 +629,8 @@ function layers(){
   return cache;
 }
 const useMirror = () => settings.mirror && settings.facing !== 'environment';
-function drawPhoto(ctx, src, r, mirror, fp){
+const blurCv = document.createElement('canvas'), blurCtx = blurCv.getContext('2d');
+function drawPhoto(ctx, src, r, mirror, fp, contain){
   const sw = src.videoWidth || src.width, sh = src.videoHeight || src.height;
   if (!sw || !sh) return;
   const s = Math.max(r.w/sw, r.h/sh), cw = r.w/s, ch = r.h/s;
@@ -627,7 +638,16 @@ function drawPhoto(ctx, src, r, mirror, fp){
   ctx.save(); ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
   if (CTX_FILTER) ctx.filter = cssFilter(fp);
   if (mirror) { ctx.translate(r.x + r.w, r.y); ctx.scale(-1, 1); } else ctx.translate(r.x, r.y);
-  ctx.drawImage(src, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, r.w, r.h);
+  if (contain) {
+    // gambar kamera utuh (tanpa crop/zoom); sisa ruang diisi versi blur dari gambar yang sama
+    blurCv.width = 24; blurCv.height = Math.max(1, Math.round(24*r.h/r.w));
+    blurCtx.drawImage(src, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, blurCv.width, blurCv.height);
+    ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(blurCv, 0, 0, r.w, r.h);
+    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(0, 0, r.w, r.h);
+    const k = Math.min(r.w/sw, r.h/sh), dw = sw*k, dh = sh*k;
+    ctx.drawImage(src, 0, 0, sw, sh, (r.w - dw)/2, (r.h - dh)/2, dw, dh);
+  } else ctx.drawImage(src, (sw - cw)/2, (sh - ch)/2, cw, ch, 0, 0, r.w, r.h);
   ctx.restore();
   if (!CTX_FILTER) pixelFilter(ctx, r, fp);
 }
@@ -637,8 +657,9 @@ function render(){
   const sl = slotsOf(settings.layout);
   sl.forEach((s, i) => {
     const r = inner(s, settings.layout);
-    if (photos[i]) drawPhoto(vctx, photos[i], r, photos[i]._mirror, fp);
-    else if ((mode === 'live' || mode === 'shooting') && i === liveIndex && video.readyState >= 2) drawPhoto(vctx, video, r, useMirror(), fp);
+    const fit = settings.fit === 'contain';
+    if (photos[i]) drawPhoto(vctx, photos[i], r, photos[i]._mirror, fp, fit);
+    else if ((mode === 'live' || mode === 'shooting') && i === liveIndex && video.readyState >= 2) drawPhoto(vctx, video, r, useMirror(), fp, fit);
   });
   vctx.drawImage(L.fg, 0, 0);
   if (mode === 'shooting' && sl.length > 1 && sl[liveIndex]) {
@@ -709,7 +730,7 @@ async function startCamera(){
   stopCamera();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camError('Browser tidak mendukung kamera. Gunakan Chrome/Edge dan buka lewat https atau localhost.'); return; }
   try {
-    const v = {width:{ideal:1920}, height:{ideal:1080}};
+    const v = {width:{ideal:1920}, height:{ideal:1440}, aspectRatio:{ideal:4/3}};
     if (settings.deviceId) v.deviceId = {exact: settings.deviceId}; else v.facingMode = settings.facing || 'user';
     stream = await navigator.mediaDevices.getUserMedia({video: v, audio: false});
     video.srcObject = stream; await video.play();
@@ -831,6 +852,7 @@ function setUI(){
   $('#btnShoot').disabled = mode !== 'live';
   $('#btnShoot').textContent = mode === 'shooting' ? '⏳ Bersiap…' : '📸 AMBIL FOTO';
   document.querySelectorAll('#segLayout button').forEach(b => { b.disabled = mode !== 'live'; b.classList.toggle('on', +b.dataset.v === settings.layout); });
+  document.querySelectorAll('#segFit button').forEach(b => { b.disabled = mode === 'shooting'; b.classList.toggle('on', b.dataset.v === settings.fit); });
   document.querySelectorAll('#segTimer button').forEach(b => { b.disabled = mode === 'shooting'; b.classList.toggle('on', +b.dataset.v === settings.timer); });
   document.querySelectorAll('.frame, .filt').forEach(b => b.disabled = mode === 'shooting');
   $('#btnFlip').disabled = mode !== 'live';
@@ -840,6 +862,7 @@ function setUI(){
 function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2500); }
 
 $('#segLayout').onclick = e => { const v = +e.target.dataset.v; if (!v || mode !== 'live') return; settings.layout = v; saveLS(); photos = []; liveIndex = 0; buildThumbs(); setUI(); };
+$('#segFit').onclick = e => { const v = e.target.dataset.v; if (!v) return; settings.fit = v; saveLS(); setUI(); render(); };
 $('#segTimer').onclick = e => { const v = +e.target.dataset.v; if (!v) return; settings.timer = v; saveLS(); setUI(); };
 $('#btnShoot').onclick = shoot;
 $('#btnRetake').onclick = retake;
@@ -880,7 +903,7 @@ document.addEventListener('keydown', e => {
 (async function init(){
   buildFilterThumbs(); setUI(); buildThumbs(); render();
   try {
-    await Promise.all([logosReady(), ...['120px "Great Vibes"','800 56px "Playfair Display"','italic 500 40px "Playfair Display"','700 30px Montserrat'].map(f => document.fonts.load(f))]);
+    await Promise.all([logosReady(), ...['120px "Great Vibes"','800 56px "Playfair Display"','italic 500 40px "Playfair Display"','700 30px Montserrat','800 27px Montserrat','600 22px Montserrat'].map(f => document.fonts.load(f))]);
   } catch(e){}
   cache = {key:null}; buildThumbs(); render();
   if (!settings.api) setTimeout(() => toast('⚙ Atur URL Apps Script agar foto masuk ke Google Drive'), 1500);
