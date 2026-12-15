@@ -189,10 +189,12 @@ button{font:inherit;cursor:pointer}
       <h2>Fotomu sudah jadi!</h2>
       <div id="resStatus"></div>
       <div id="qr"></div>
+      <div id="vidStatus" style="font-size:13px;color:var(--muted)"></div>
       <a id="resLink" target="_blank" rel="noopener"></a>
       <div class="btns">
         <button id="btnRetry" class="ghost" hidden>↻ Upload Ulang</button>
         <button id="btnDl" class="ghost">⬇ Download di perangkat ini</button>
+        <button id="btnDlVid" class="ghost" hidden>🎬 Download video</button>
         <button id="btnNew" class="big">📸 FOTO BARU</button>
       </div>
       <small id="autoClose" style="color:var(--muted)"></small>
@@ -214,6 +216,7 @@ button{font:inherit;cursor:pointer}
       <select id="sCam"><option value="">Default</option></select>
     </div>
     <label class="check"><input type="checkbox" id="sMirror"> Mirror (seperti cermin)</label>
+    <label class="check"><input type="checkbox" id="sVideo"> Rekam juga video cuplikan (±4 detik per foto, dalam frame)</label>
     <label class="check"><input type="checkbox" id="sBackup"> Simpan juga salinan otomatis ke komputer ini</label>
     <div class="srow">
       <button id="btnTest" class="ghost">Tes Koneksi</button>
@@ -231,7 +234,7 @@ button{font:inherit;cursor:pointer}
 // Tempel URL Web App Apps Script (yang berakhiran /exec) di antara tanda kutip.
 // Kalau sudah diisi, semua perangkat langsung bisa upload ke Drive tanpa setting apa pun.
 const DEFAULT_API_URL = 'https://script.google.com/macros/s/AKfycby67K66MPImKGziZCvbliwraaPO8MElY71JpZspOXW-f5WcXj4kj_pd6FjqL5LXQsfVkw/exec';
-const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1S3e-Z915d4XWmbtXABo_70L6nZ8Hp8SQ?usp=drive_link';
+const DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1ZqJjFXMBwYhH2srxmCow0f9xbwinsoaG';
 const TEXT = {
   top:    'NATAL NAMAPOSO GKPS KARAWANG',
   date:   'SABTU, 19 DESEMBER 2026',
@@ -248,7 +251,7 @@ const W = 1200, H = 1800;
 const PHOTO = {x: 90, y: 240, w: 1020, h: 1100};
 const LS_KEY = 'pbNatalGKPS2026';
 
-let settings = Object.assign({api: DEFAULT_API_URL, mirror: true, timer: 3, layout: 1, theme: 'golden', deviceId: '', backup: false, filter: 'normal', facing: 'user', fit: 'contain'}, loadLS());
+let settings = Object.assign({api: DEFAULT_API_URL, mirror: true, timer: 3, layout: 1, theme: 'golden', deviceId: '', backup: false, filter: 'normal', facing: 'user', fit: 'contain', video: true}, loadLS());
 const qp = new URLSearchParams(location.search);
 if (DEFAULT_API_URL) settings.api = DEFAULT_API_URL; // URL di script selalu dipakai, abaikan isian lama di perangkat
 if (qp.get('api')) settings.api = qp.get('api');
@@ -776,9 +779,61 @@ function beep(freq, dur, type = 'sine', vol = .2){
 function shutter(){ beep(1800, .05, 'square', .12); setTimeout(() => beep(900, .08, 'square', .1), 60); }
 
 /* ---------- alur foto ---------- */
-async function countdown(n){
+/* ---------- video cuplikan ---------- */
+const CLIP_SEC = 4;   // panjang cuplikan per foto (detik terakhir sebelum jepret)
+const VID_MIME = (() => {
+  if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+  return ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+})();
+const videoOn = () => settings.video && !!VID_MIME && !!HTMLCanvasElement.prototype.captureStream;
+let clips = [];
+function startRec(src, bps){
+  const chunks = [], t0 = performance.now(); let rec;
+  try { rec = new MediaRecorder(src, {mimeType: VID_MIME, videoBitsPerSecond: bps || 3000000}); } catch (e) { return null; }
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.start(250);
+  return {stop: () => new Promise(res => {
+    rec.onstop = () => res({blob: new Blob(chunks, {type: VID_MIME.split(';')[0]}), ms: performance.now() - t0});
+    try { rec.stop(); } catch (e) { res(null); }
+  })};
+}
+async function stopClip(rec, i){
+  if (!rec) { clips[i] = null; return; }
+  const c = await rec.stop();
+  clips[i] = c && c.blob.size ? {...c, mirror: photos[i] && photos[i]._mirror} : null;
+}
+// gabungkan semua cuplikan jadi 1 video di dalam frame (semua slot bergerak bersamaan)
+async function makeLiveVideo(){
+  const sl = slotsOf(settings.layout), list = sl.map((_, i) => clips[i]);
+  if (!videoOn() || list.some(c => !c)) return null;
+  const vids = await Promise.all(list.map(c => new Promise(res => {
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.loop = false;
+    v.onloadeddata = () => res(v); v.onerror = () => res(null);
+    setTimeout(() => res(v.readyState >= 2 ? v : null), 5000);
+    v.src = URL.createObjectURL(c.blob);
+  })));
+  if (vids.some(v => !v)) return null;
+  const S = CTX_FILTER ? .6 : 1, cv = document.createElement('canvas'); cv.width = W*S; cv.height = H*S;
+  const x = cv.getContext('2d'); x.scale(S, S);
+  const L = layers(), fp = filterById(settings.filter).p, fit = settings.fit === 'contain';
+  const draw = () => { x.drawImage(L.bg, 0, 0); sl.forEach((s, i) => drawPhoto(x, vids[i], inner(s, settings.layout), list[i].mirror, fp, fit)); x.drawImage(L.fg, 0, 0); };
+  await Promise.all(vids.map(v => { v.currentTime = 0; return v.play().catch(() => {}); }));
+  draw();
+  const rec = startRec(cv.captureStream(30), 2500000);
+  if (!rec) return null;
+  let on = true; (function loop(){ if (!on) return; draw(); requestAnimationFrame(loop); })();
+  // berhenti saat semua cuplikan selesai diputar (sekali saja, tidak diulang), maksimal ±CLIP_SEC detik
+  const allEnded = Promise.all(vids.map(v => v.ended ? 0 : new Promise(r => v.addEventListener('ended', r, {once: true}))));
+  await Promise.race([allEnded, wait(Math.min(CLIP_SEC*1000 + 800, Math.max(2000, ...list.map(c => c.ms))))]);
+  on = false;
+  const out = await rec.stop();
+  vids.forEach(v => { v.pause(); URL.revokeObjectURL(v.src); });
+  return out && out.blob.size ? out.blob : null;
+}
+
+async function countdown(n, onStart){
   const el = $('#count');
-  for (let i = n; i > 0; i--) { el.textContent = i; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); beep(i === 1 ? 880 : 620, .15); await wait(1000); }
+  for (let i = n; i > 0; i--) { if (onStart && i === Math.min(n, CLIP_SEC)) onStart(); el.textContent = i; el.classList.remove('pop'); void el.offsetWidth; el.classList.add('pop'); beep(i === 1 ? 880 : 620, .15); await wait(1000); }
   el.textContent = '';
 }
 function snap(){
@@ -788,26 +843,29 @@ function snap(){
 async function shoot(){
   if (mode !== 'live') return;
   if (!stream || video.readyState < 2) { toast('Kamera belum aktif'); return; }
-  mode = 'shooting'; photos = []; setUI();
+  mode = 'shooting'; photos = []; clips = []; setUI();
   const n = slotsOf(settings.layout).length;
   for (let i = 0; i < n; i++) {
-    liveIndex = i;
-    await countdown(settings.timer);
+    liveIndex = i; let rec = null;
+    await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
     photos[i] = snap(); shutter();
     const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
-    await wait(i < n - 1 ? 900 : 300);
+    await wait(i < n - 1 ? 900 : 500);
+    await stopClip(rec, i);
   }
   mode = 'review'; liveIndex = -1; render(); updateFilterThumbs(); setUI();
 }
-function retake(){ photos = []; liveIndex = 0; hoverIdx = -1; mode = 'live'; setUI(); }
+function retake(){ photos = []; clips = []; liveIndex = 0; hoverIdx = -1; mode = 'live'; setUI(); }
 async function retakeOne(i){
   if (mode !== 'review' || !slotsOf(settings.layout)[i]) return;
   if (!stream || video.readyState < 2) { toast('Kamera belum aktif'); return; }
   hoverIdx = -1; photos[i] = null; liveIndex = i; mode = 'shooting'; setUI();
-  await countdown(settings.timer);
+  let rec = null;
+  await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
   photos[i] = snap(); shutter();
   const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
-  await wait(300);
+  await wait(500);
+  await stopClip(rec, i);
   mode = 'review'; liveIndex = -1; render(); updateFilterThumbs(); setUI();
 }
 // klik / tap foto di frame untuk ulangi foto itu saja
@@ -830,24 +888,49 @@ async function finish(){
   lastImage = view.toDataURL('image/jpeg', .92); lastName = fileName();
   $('#resImg').src = lastImage; $('#mResult').hidden = false;
   $('#qr').innerHTML = ''; $('#qr').classList.remove('show'); $('#resLink').textContent = ''; $('#autoClose').textContent = '';
+  const sid = ++session; lastVideo = null; lastFolder = null; photoDone = false;
+  $('#vidStatus').textContent = ''; $('#btnDlVid').hidden = true;
+  videoJob = videoOn() ? makeLiveVideo().catch(() => null) : Promise.resolve(null);
+  if (videoOn()) $('#vidStatus').textContent = '🎬 Membuat video…';
+  videoJob.then(b => { if (sid !== session) return; lastVideo = b; $('#btnDlVid').hidden = !b; if (!b) $('#vidStatus').textContent = ''; if (b && settings.backup) downloadVideo(); });
   if (settings.backup) downloadLocal();
   upload();
 }
+let session = 0, videoJob = Promise.resolve(null), lastVideo = null, lastFolder = null, photoDone = false;
+const vidExt = () => VID_MIME.startsWith('video/mp4') ? '.mp4' : '.webm';
+const blobToDataURL = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(b); });
+async function uploadVideo(){
+  const sid = session, vs = $('#vidStatus');
+  const blob = lastVideo || await videoJob;
+  if (sid !== session || !blob) return;
+  $('#btnRetry').hidden = true; vs.textContent = '🎬 Mengupload video…';
+  try {
+    const res = await fetch(settings.api, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({video: await blobToDataURL(blob), filename: lastName.replace(/\.jpg$/, vidExt()), folderId: lastFolder})});
+    const j = await res.json();
+    if (!j.ok) throw new Error(j.error || 'Upload gagal');
+    if (sid === session) vs.textContent = '🎬 Video juga tersimpan ✅';
+  } catch (e) {
+    if (sid === session) { vs.textContent = '🎬 Video gagal diupload: ' + e.message; $('#btnRetry').hidden = false; }
+  }
+}
 async function upload(){
+  if (photoDone) return uploadVideo();
   const st = $('#resStatus'); st.className = ''; $('#btnRetry').hidden = true;
   if (!settings.api) { st.className = 'err'; st.innerHTML = 'URL Apps Script belum diatur (klik ⚙).<br>Foto bisa di-download manual.'; $('#btnRetry').hidden = false; return; }
   st.innerHTML = '<div class="spin"></div>Mengupload ke Google Drive…';
   try {
-    const res = await fetch(settings.api, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({image: lastImage, filename: lastName, theme: settings.theme})});
+    const res = await fetch(settings.api, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify({image: lastImage, filename: lastName, theme: settings.theme, withVideo: videoOn()})});
     const j = await res.json();
     if (!j.ok) throw new Error(j.error || 'Upload gagal');
-    showQR(j.url);
+    photoDone = true; lastFolder = j.folderId || null;
+    showQR(j.folderUrl || j.url, !!j.folderUrl);
+    if (videoOn()) uploadVideo();
   } catch (e) {
     st.className = 'err'; st.textContent = 'Upload gagal: ' + e.message; $('#btnRetry').hidden = false;
   }
 }
-function showQR(url){
-  $('#resStatus').innerHTML = '📱 <b>Scan QR</b> untuk download fotomu';
+function showQR(url, isFolder){
+  $('#resStatus').innerHTML = isFolder && videoOn() ? '📱 <b>Scan QR</b> untuk download foto &amp; videomu' : '📱 <b>Scan QR</b> untuk download fotomu';
   const q = $('#qr'); q.innerHTML = '';
   if (window.QRCode) { new QRCode(q, {text: url, width: 240, height: 240, colorDark: '#0d2117', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.M}); q.classList.add('show'); }
   $('#resLink').href = url; $('#resLink').textContent = url;
@@ -855,6 +938,7 @@ function showQR(url){
   autoTimer = setInterval(() => { s--; $('#autoClose').textContent = `Kembali otomatis dalam ${s} detik`; if (s <= 0) closeResult(); }, 1000);
 }
 function closeResult(){ clearInterval(autoTimer); $('#mResult').hidden = true; retake(); }
+function downloadVideo(){ if (!lastVideo) return; const a = document.createElement('a'), u = URL.createObjectURL(lastVideo); a.href = u; a.download = lastName.replace(/\.jpg$/, vidExt()); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000); }
 function downloadLocal(){ const a = document.createElement('a'); a.href = lastImage; a.download = lastName; document.body.append(a); a.click(); a.remove(); }
 
 /* ---------- UI ---------- */
@@ -881,16 +965,17 @@ $('#btnRetake').onclick = retake;
 $('#btnSave').onclick = finish;
 $('#btnNew').onclick = closeResult;
 $('#btnDl').onclick = downloadLocal;
+$('#btnDlVid').onclick = downloadVideo;
 $('#btnRetry').onclick = upload;
 $('#btnCam').onclick = startCamera;
 $('#btnFlip').onclick = () => { settings.facing = settings.facing === 'environment' ? 'user' : 'environment'; settings.deviceId = ''; saveLS(); startCamera(); };
 $('#driveLink').href = DRIVE_FOLDER_URL;
 
-function openSettings(){ $('#sApi').value = settings.api || ''; $('#sMirror').checked = settings.mirror; $('#sBackup').checked = settings.backup; $('#mSettings').hidden = false; }
+function openSettings(){ $('#sApi').value = settings.api || ''; $('#sMirror').checked = settings.mirror; $('#sBackup').checked = settings.backup; $('#sVideo').checked = settings.video; $('#sVideo').disabled = !VID_MIME; $('#mSettings').hidden = false; }
 $('#btnSettings').onclick = openSettings;
 $('#btnCloseSet').onclick = () => {
   const camChanged = $('#sCam').value !== settings.deviceId;
-  settings.api = $('#sApi').value.trim(); settings.mirror = $('#sMirror').checked; settings.backup = $('#sBackup').checked; settings.deviceId = $('#sCam').value;
+  settings.api = $('#sApi').value.trim(); settings.mirror = $('#sMirror').checked; settings.backup = $('#sBackup').checked; settings.video = $('#sVideo').checked; settings.deviceId = $('#sCam').value;
   saveLS(); $('#mSettings').hidden = true; if (camChanged) startCamera(); toast('Pengaturan disimpan');
 };
 $('#btnTest').onclick = async () => {
