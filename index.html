@@ -23,6 +23,13 @@ button{font:inherit;cursor:pointer}
 .frameBox{position:relative;height:100%;max-height:calc(100vh - 40px);aspect-ratio:2/3;max-width:100%}
 #view{width:100%;height:100%;display:block;border-radius:14px;box-shadow:0 24px 70px rgba(0,0,0,.55);background:#111}
 #view.pickable{cursor:pointer}
+/* kamera live pakai elemen video asli (GPU) supaya realtime, frame dihias di atasnya */
+.liveBox{position:absolute;overflow:hidden;pointer-events:none;background:#222}
+.liveBox video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#liveBg{transform:scale(1.15)}
+#fgView{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;border-radius:14px}
+.slotHi{position:absolute;pointer-events:none;border:4px solid #ffd54f;border-radius:10px;animation:hi .6s ease-in-out infinite alternate}
+@keyframes hi{from{opacity:.4}to{opacity:1}}
 .count{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font:800 min(40vh,280px)/1 "Playfair Display",serif;color:#fff;text-shadow:0 8px 40px rgba(0,0,0,.6);pointer-events:none}
 .count.pop{animation:pop 1s ease-out}
 @keyframes pop{0%{transform:scale(1.6);opacity:0}20%{opacity:1}100%{transform:scale(.8);opacity:.15}}
@@ -121,6 +128,9 @@ button{font:inherit;cursor:pointer}
   <section class="stage">
     <div class="frameBox">
       <canvas id="view" width="1200" height="1800"></canvas>
+      <div id="liveBox" class="liveBox" hidden><video id="liveBg" playsinline muted autoplay></video><video id="liveVid" playsinline muted autoplay></video></div>
+      <canvas id="fgView" width="1200" height="1800"></canvas>
+      <div id="slotHi" class="slotHi" hidden></div>
       <div id="count" class="count"></div>
       <div id="flash" class="flash"></div>
       <div id="camMsg" class="camMsg" hidden>
@@ -624,7 +634,7 @@ function drawText(ctx, th){
 
 /* ---------- render ---------- */
 const view = $('#view'), vctx = view.getContext('2d');
-const video = document.createElement('video'); video.playsInline = true; video.muted = true; video.autoplay = true;
+const video = $('#liveVid'), liveBg = $('#liveBg'), fgView = $('#fgView'), fgctx = fgView.getContext('2d'); let fgKey = null;
 let stream = null, photos = [], liveIndex = 0, mode = 'live', cache = {key:null}, hoverIdx = -1;
 
 function mkCanvas(){ const c = document.createElement('canvas'); c.width = W; c.height = H; return c; }
@@ -661,21 +671,36 @@ function drawPhoto(ctx, src, r, mirror, fp, contain){
   ctx.restore();
   if (!CTX_FILTER) pixelFilter(ctx, r, fp);
 }
+const pct = (v, t) => (v/t*100) + '%';
+function place(el, r, pad){ pad = pad || 0; Object.assign(el.style, {left: pct(r.x - pad, W), top: pct(r.y - pad, H), width: pct(r.w + 2*pad, W), height: pct(r.h + 2*pad, H)}); }
+// posisi & gaya kamera live (elemen <video>, bukan digambar ulang tiap frame)
+function updateLive(){
+  const liveMode = mode === 'live' || mode === 'shooting', sl = slotsOf(settings.layout), s = sl[liveIndex];
+  const show = liveMode && !!stream && !!s && !photos[liveIndex];
+  $('#liveBox').hidden = !show;
+  fgView.style.display = liveMode ? 'block' : 'none';
+  if (show) {
+    place($('#liveBox'), inner(s, settings.layout));
+    const f = cssFilter(filterById(settings.filter).p), mir = useMirror() ? 'scaleX(-1)' : '';
+    const contain = settings.fit === 'contain';
+    video.style.objectFit = contain ? 'contain' : 'cover';
+    video.style.filter = f; video.style.transform = mir;
+    liveBg.hidden = !contain;
+    liveBg.style.filter = (f === 'none' ? '' : f + ' ') + 'blur(14px) brightness(.75)'; liveBg.style.transform = (mir ? mir + ' ' : '') + 'scale(1.15)';
+  }
+  const hi = $('#slotHi'); hi.hidden = !(mode === 'shooting' && sl.length > 1 && s);
+  if (!hi.hidden) place(hi, s, 6);
+}
 function render(){
-  const L = layers(), fp = filterById(settings.filter).p;
+  const L = layers(), fp = filterById(settings.filter).p, liveMode = mode === 'live' || mode === 'shooting';
+  if (fgKey !== L.fg) { fgKey = L.fg; fgctx.clearRect(0, 0, W, H); fgctx.drawImage(L.fg, 0, 0); }
   vctx.drawImage(L.bg, 0, 0);
   const sl = slotsOf(settings.layout);
   sl.forEach((s, i) => {
-    const r = inner(s, settings.layout);
-    const fit = settings.fit === 'contain';
-    if (photos[i]) drawPhoto(vctx, photos[i], r, photos[i]._mirror, fp, fit);
-    else if ((mode === 'live' || mode === 'shooting') && i === liveIndex && video.readyState >= 2) drawPhoto(vctx, video, r, useMirror(), fp, fit);
+    if (photos[i]) drawPhoto(vctx, photos[i], inner(s, settings.layout), photos[i]._mirror, fp, settings.fit === 'contain');
   });
-  vctx.drawImage(L.fg, 0, 0);
-  if (mode === 'shooting' && sl.length > 1 && sl[liveIndex]) {
-    const s = sl[liveIndex]; vctx.save(); vctx.strokeStyle = '#ffd54f'; vctx.lineWidth = 8; vctx.globalAlpha = .6 + .4*Math.sin(performance.now()/150);
-    rrect(vctx, s.x - 6, s.y - 6, s.w + 12, s.h + 12, 14); vctx.stroke(); vctx.restore();
-  }
+  if (!liveMode) vctx.drawImage(L.fg, 0, 0); // saat live, hiasan depan ada di lapisan #fgView
+  updateLive();
   if (mode === 'review' && hoverIdx >= 0 && sl[hoverIdx]) {
     const r = inner(sl[hoverIdx], settings.layout);
     vctx.save(); vctx.fillStyle = 'rgba(0,0,0,.45)'; vctx.fillRect(r.x, r.y, r.w, r.h);
@@ -688,10 +713,14 @@ function render(){
     vctx.restore();
   }
 }
-let lastThumb = 0;
+let lastThumb = 0, lastSig = '';
 (function tick(t){
-  if (mode === 'live' || mode === 'shooting') render();
-  if (mode === 'live' && t - lastThumb > 450) { lastThumb = t; updateFilterThumbs(); }
+  // gambar ulang kanvas hanya kalau ada yang berubah (kamera live tidak perlu digambar ulang)
+  if (mode === 'live' || mode === 'shooting') {
+    const sig = [settings.theme, settings.layout, settings.filter, settings.fit, settings.mirror, settings.facing, mode, liveIndex, !!stream, photos.map(p => p ? 1 : 0).join('')].join('|');
+    if (sig !== lastSig) { lastSig = sig; render(); }
+  } else lastSig = '';
+  if (mode === 'live' && t - lastThumb > 1000 && $('#foldFilter').open) { lastThumb = t; updateFilterThumbs(); }
   requestAnimationFrame(tick);
 })(0);
 
@@ -745,10 +774,10 @@ async function startCamera(){
   stopCamera();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camError('Browser tidak mendukung kamera. Gunakan Chrome/Edge dan buka lewat https atau localhost.'); return; }
   try {
-    const v = {width:{ideal:1920}, height:{ideal:1440}, aspectRatio:{ideal:4/3}};
+    const v = {width:{ideal:1280}, height:{ideal:960}, aspectRatio:{ideal:4/3}};
     if (settings.deviceId) v.deviceId = {exact: settings.deviceId}; else v.facingMode = settings.facing || 'user';
     stream = await navigator.mediaDevices.getUserMedia({video: v, audio: false});
-    video.srcObject = stream; await video.play();
+    video.srcObject = stream; liveBg.srcObject = stream; await video.play(); liveBg.play().catch(() => {});
     $('#camMsg').hidden = true; listCams();
   } catch (e) {
     if (settings.deviceId) { settings.deviceId = ''; saveLS(); return startCamera(); }
