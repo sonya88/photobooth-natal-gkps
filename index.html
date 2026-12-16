@@ -778,18 +778,39 @@ function selectTheme(id){
 }
 
 /* ---------- kamera ---------- */
+// browser bawaan aplikasi (WhatsApp, Instagram, Facebook, LINE, TikTok) sering memblokir kamera
+const IN_APP = /FBAN|FBAV|FB_IAB|Instagram|Line\/|WhatsApp|TikTok|musical_ly|Snapchat|; wv\)/i.test(navigator.userAgent);
+let camBusy = false;
 async function startCamera(){
+  if (camBusy) return; camBusy = true;
+  try { await openCamera(); } finally { camBusy = false; }
+}
+async function openCamera(){
   stopCamera();
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { camError('Browser tidak mendukung kamera. Gunakan Chrome/Edge dan buka lewat https atau localhost.'); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    camError(IN_APP ? 'Kamera tidak bisa dibuka di browser aplikasi ini. Tekan ⋮ lalu pilih "Buka di Chrome" (Android) atau "Buka di Safari" (iPhone).' : 'Browser tidak mendukung kamera. Buka link ini di Chrome atau Safari.');
+    return;
+  }
   try {
     const v = {width:{ideal:1280}, height:{ideal:960}, aspectRatio:{ideal:4/3}};
     if (settings.deviceId) v.deviceId = {exact: settings.deviceId}; else v.facingMode = settings.facing || 'user';
     stream = await navigator.mediaDevices.getUserMedia({video: v, audio: false});
-    video.srcObject = stream; liveBg.srcObject = stream; await video.play(); liveBg.play().catch(() => {});
+    video.srcObject = stream; liveBg.srcObject = stream;
     $('#camMsg').hidden = true; listCams();
+    // sebagian HP menahan play() sampai layar disentuh: kamera tetap jalan begitu disentuh sekali
+    try { await video.play(); } catch (e) { const go = () => { video.play().catch(() => {}); liveBg.play().catch(() => {}); }; document.addEventListener('pointerdown', go, {once: true}); }
+    liveBg.play().catch(() => {});
   } catch (e) {
-    if (settings.deviceId) { settings.deviceId = ''; saveLS(); return startCamera(); }
-    camError('Kamera tidak bisa dibuka: ' + (e.message || e.name) + '. Izinkan akses kamera di browser.');
+    if (settings.deviceId) { settings.deviceId = ''; saveLS(); return openCamera(); }
+    const n = e && e.name;
+    let msg;
+    if (n === 'NotAllowedError' || n === 'SecurityError') msg = IN_APP
+      ? 'Browser aplikasi ini memblokir kamera. Tekan ⋮ lalu "Buka di Chrome"/"Buka di Safari".'
+      : 'Izin kamera ditolak. Ketuk ikon 🔒 di sebelah alamat web → Izin/Kamera → Izinkan, lalu tekan tombol di bawah.';
+    else if (n === 'NotReadableError' || n === 'AbortError') msg = 'Kamera sedang dipakai aplikasi lain (mis. Zoom/WA/Kamera). Tutup aplikasinya lalu tekan tombol di bawah.';
+    else if (n === 'NotFoundError' || n === 'OverconstrainedError') msg = 'Kamera tidak ditemukan.';
+    else msg = 'Kamera tidak bisa dibuka (' + (e.message || n) + ').';
+    camError(msg);
   }
 }
 function stopCamera(){ if (stream) stream.getTracks().forEach(t => t.stop()); stream = null; }
@@ -1152,13 +1173,17 @@ document.addEventListener('keydown', e => {
 /* ---------- start ---------- */
 (async function init(){
   buildFilterThumbs(); setUI(); buildThumbs(); showCurrent(); render();
+  startCamera(); // langsung minta izin kamera, tidak menunggu font/logo selesai dimuat
   try {
     await Promise.all([logosReady(), ...['120px "Great Vibes"','800 56px "Playfair Display"','italic 500 40px "Playfair Display"','700 30px Montserrat','800 27px Montserrat','600 22px Montserrat'].map(f => document.fonts.load(f))]);
   } catch(e){}
   cache = {key:null}; buildThumbs(); render();
   if (!settings.api) setTimeout(() => toast('⚙ Atur URL Apps Script agar foto masuk ke Google Drive'), 1500);
-  startCamera();
 })();
+// kalau kamera belum jalan (izin belum diberi / diblokir), sentuhan pertama di layar langsung mencoba membuka kamera lagi
+document.addEventListener('pointerdown', e => { if (!stream && !camBusy && !e.target.closest('#mSettings, #btnCam')) startCamera(); });
+// HP sering mematikan kamera saat pindah aplikasi: nyalakan lagi saat kembali ke halaman
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (!stream || !stream.getVideoTracks().some(t => t.readyState === 'live')) && mode !== 'shooting') startCamera(); });
 </script>
 </body>
 </html>
