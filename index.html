@@ -817,65 +817,153 @@ function shutter(){ beep(1800, .05, 'square', .12); setTimeout(() => beep(900, .
 
 /* ---------- alur foto ---------- */
 /* ---------- video cuplikan ---------- */
+// Cara kerja (anti patah-patah): saat hitung mundur, frame kamera diambil sendiri (FPS tetap) & disimpan sebagai JPEG kecil.
+// Video akhir lalu dirender frame-demi-frame (bukan real-time) & di-encode langsung ke MP4 (WebCodecs),
+// jadi hasilnya selalu mulus & durasinya pas walau laptop/HP sedang sibuk.
 const CLIP_SEC = 5;   // panjang cuplikan per foto (detik)
-const CLIP_LOOPS = 3; // cuplikan diputar ulang sebanyak ini di video akhir (5 detik x 3 = 15 detik, berapa pun jumlah fotonya)
+const CLIP_LOOPS = 3; // cuplikan diulang sebanyak ini di video akhir (5 detik x 3 = 15 detik, berapa pun jumlah fotonya)
+const VFPS = 24;      // frame per detik cuplikan & video akhir
+const VSCALE = .6;    // ukuran video akhir = 720 x 1080
+const VBPS = 4000000; // bitrate video akhir (4 Mbps, tajam tapi ukuran file tetap wajar ±7 MB)
 const VID_MIME = (() => {
   if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
   return ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
 })();
-const videoOn = () => settings.video && !!VID_MIME && !!HTMLCanvasElement.prototype.captureStream;
+const HAS_WC = typeof VideoEncoder === 'function' && typeof VideoFrame === 'function';
+const videoOn = () => settings.video && (HAS_WC || (!!VID_MIME && !!HTMLCanvasElement.prototype.captureStream));
 let clips = [];
-function startRec(src, bps){
-  const chunks = [], t0 = performance.now(); let rec;
-  try { rec = new MediaRecorder(src, {mimeType: VID_MIME, videoBitsPerSecond: bps || 3000000}); } catch (e) { return null; }
-  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-  rec.start(250);
-  return {t0, stop: () => new Promise(res => {
-    rec.onstop = () => res({blob: new Blob(chunks, {type: VID_MIME.split(';')[0]}), ms: performance.now() - t0});
-    try { rec.stop(); } catch (e) { res(null); }
-  })};
+// ambil frame kamera sendiri dengan FPS tetap
+function startRec(){
+  const frames = [], mirror = useMirror(), t0 = performance.now();
+  const sw = video.videoWidth, sh = video.videoHeight; if (!sw || !sh) return null;
+  const k = Math.min(1, 640/Math.max(sw, sh)), c = document.createElement('canvas');
+  c.width = Math.round(sw*k); c.height = Math.round(sh*k);
+  const x = c.getContext('2d');
+  let n = 0, on = true, pending = 0;
+  const grab = () => {
+    if (!on) return;
+    const due = Math.floor((performance.now() - t0)/(1000/VFPS)) + 1;
+    // kalau ada frame yang telat, isi dengan frame terakhir supaya waktunya tetap pas
+    if (n < due && video.readyState >= 2) {
+      x.drawImage(video, 0, 0, c.width, c.height);
+      const idx = n; pending++;
+      c.toBlob(b => { pending--; frames[idx] = b; }, 'image/jpeg', .85);
+      n++;
+      while (n < due) { frames[n] = idx; n++; } // referensi ke frame sebelumnya
+    }
+    setTimeout(grab, 1000/VFPS/2);
+  };
+  grab();
+  return {t0, stop: async () => {
+    on = false;
+    for (let i = 0; i < 40 && pending; i++) await wait(25);
+    const out = frames.map(f => typeof f === 'number' ? frames[f] : f);
+    return out.length && out.every(Boolean) ? {frames: out, mirror} : null;
+  }};
 }
 // sisa waktu rekam setelah jepret supaya cuplikan genap CLIP_SEC detik (mis. timer 3s -> lanjut rekam 2s)
-const clipRest = (rec, base) => rec ? Math.max(base, CLIP_SEC*1000 + 150 - (performance.now() - rec.t0)) : base;
+const clipRest = (rec, base) => rec ? Math.max(base, CLIP_SEC*1000 + 100 - (performance.now() - rec.t0)) : base;
 async function stopClip(rec, i){
-  if (!rec) { clips[i] = null; return; }
-  const c = await rec.stop();
-  clips[i] = c && c.blob.size ? {...c, mirror: photos[i] && photos[i]._mirror} : null;
+  clips[i] = rec ? await rec.stop() : null;
 }
-// gabungkan semua cuplikan jadi 1 video di dalam frame (semua slot bergerak bersamaan)
+
+/* ---- MP4 muxer mini (H.264) ---- */
+function muxMP4(samples, avcC, w, h, fps){
+  const u32 = n => [n>>>24&255, n>>>16&255, n>>>8&255, n&255], u16 = n => [n>>8&255, n&255];
+  const str = s => [...s].map(c => c.charCodeAt(0));
+  const box = (type, ...parts) => { const body = parts.flat(Infinity); return [...u32(body.length + 8), ...str(type), ...body]; };
+  const full = (type, v, f, ...p) => box(type, [v, ...u32(f).slice(1)], ...p);
+  const TS = fps*1000, dur = samples.length*1000;
+  const mat = [...u32(0x10000),0,0,0,0,0,0,0,0, 0,0,0,0,...u32(0x10000),0,0,0,0, 0,0,0,0,0,0,0,0,...u32(0x40000000)];
+  const sizes = samples.map(s => s.data.byteLength), keys = samples.map((s, i) => s.key ? i + 1 : 0).filter(Boolean);
+  const ftyp = box('ftyp', str('isom'), u32(512), str('isomiso2avc1mp41'));
+  const build = off => box('moov',
+    full('mvhd', 0, 0, u32(0), u32(0), u32(TS), u32(dur), u32(0x10000), u16(0x100), Array(10).fill(0), mat, Array(24).fill(0), u32(2)),
+    box('trak',
+      full('tkhd', 0, 3, u32(0), u32(0), u32(1), u32(0), u32(dur), Array(8).fill(0), u16(0), u16(0), u16(0), u16(0), mat, u32(w << 16), u32(h << 16)),
+      box('mdia',
+        full('mdhd', 0, 0, u32(0), u32(0), u32(TS), u32(dur), u16(0x55c4), u16(0)),
+        full('hdlr', 0, 0, u32(0), str('vide'), Array(12).fill(0), str('VideoHandler'), 0),
+        box('minf',
+          full('vmhd', 0, 1, Array(8).fill(0)),
+          box('dinf', full('dref', 0, 0, u32(1), full('url ', 0, 1))),
+          box('stbl',
+            full('stsd', 0, 0, u32(1), box('avc1', Array(6).fill(0), u16(1), Array(16).fill(0), u16(w), u16(h), u32(0x480000), u32(0x480000), u32(0), u16(1), Array(32).fill(0), u16(0x18), u16(0xffff), box('avcC', [...avcC]))),
+            full('stts', 0, 0, u32(1), u32(samples.length), u32(1000)),
+            full('stss', 0, 0, u32(keys.length), keys.map(u32)),
+            full('stsc', 0, 0, u32(1), u32(1), u32(samples.length), u32(1)),
+            full('stsz', 0, 0, u32(0), u32(samples.length), sizes.map(u32)),
+            full('stco', 0, 0, u32(1), u32(off)))))));
+  const total = sizes.reduce((a, b) => a + b, 0);
+  const moovLen = build(0).length, off = ftyp.length + moovLen + 8;
+  return new Blob([new Uint8Array(ftyp), new Uint8Array(build(off)), new Uint8Array([...u32(total + 8), ...str('mdat')]), ...samples.map(s => s.data)], {type: 'video/mp4'});
+}
+async function pickCodec(w, h){
+  for (const codec of ['avc1.640028', 'avc1.4d0028', 'avc1.42e028', 'avc1.42001f']) {
+    const cfg = {codec, width: w, height: h, bitrate: VBPS, framerate: VFPS, avc: {format: 'avc'}};
+    try { const r = await VideoEncoder.isConfigSupported(cfg); if (r.supported) return cfg; } catch (e) {}
+  }
+  return null;
+}
+
+// gabungkan semua cuplikan jadi 1 video di dalam frame (semua slot bergerak bersamaan, diulang CLIP_LOOPS kali)
 async function makeLiveVideo(){
   const sl = slotsOf(settings.layout), list = sl.map((_, i) => clips[i]);
   if (!videoOn() || !list.some(c => c)) return null;
-  const vids = await Promise.all(list.map(c => new Promise(res => {
-    if (!c) return res(null);
-    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.loop = false;
-    v.onloadeddata = () => res(v); v.onerror = () => res(null);
-    setTimeout(() => res(v.readyState >= 2 ? v : null), 5000);
-    v.src = URL.createObjectURL(c.blob);
-  })));
-  if (!vids.some(v => v)) return null;
-  const live = vids.filter(v => v);
-  const S = CTX_FILTER ? .6 : 1, cv = document.createElement('canvas'); cv.width = W*S; cv.height = H*S;
+  const S = VSCALE, cv = document.createElement('canvas'); cv.width = Math.round(W*S/2)*2; cv.height = Math.round(H*S/2)*2;
   const x = cv.getContext('2d'); x.scale(S, S);
   const L = layers(), fp = filterById(settings.filter).p, fit = settings.fit === 'contain';
-  const draw = () => { x.drawImage(L.bg, 0, 0); sl.forEach((s, i) => { const src = vids[i] || photos[i]; if (src) drawPhoto(x, src, inner(s, settings.layout), vids[i] ? list[i].mirror : src._mirror, fp, fit); }); x.drawImage(L.fg, 0, 0); };
-  // putar semua cuplikan bersamaan dari awal, ulangi CLIP_LOOPS kali (serempak)
-  const restart = () => Promise.all(live.map(v => new Promise(r => {
-    v.pause(); const done = () => { v.play().catch(() => {}); r(); };
-    if (v.currentTime === 0) return done();
-    v.addEventListener('seeked', done, {once: true}); setTimeout(done, 250); v.currentTime = 0;
-  })));
-  await restart(); draw();
-  const rec = startRec(cv.captureStream(30), 1800000);
-  if (!rec) return null;
-  let on = true; (function loop(){ if (!on) return; draw(); requestAnimationFrame(loop); })();
-  // durasi pas: CLIP_SEC x CLIP_LOOPS (5 x 3 = 15 detik), waktu seek ikut dihitung
-  const cycle = CLIP_SEC*1000, t0 = performance.now();
-  for (let k = 0; k < CLIP_LOOPS; k++) { if (k) await restart(); await wait(t0 + (k + 1)*cycle - performance.now()); }
-  on = false;
-  const out = await rec.stop();
-  live.forEach(v => { v.pause(); URL.revokeObjectURL(v.src); });
-  return out && out.blob.size ? out.blob : null;
+  const per = CLIP_SEC*VFPS, total = per*CLIP_LOOPS;
+  let cache = new Map();
+  const frameOf = async (i, f) => {
+    const c = list[i]; if (!c) return null;
+    const idx = Math.min(c.frames.length - 1, f), key = i + ':' + idx;
+    if (!cache.has(key)) cache.set(key, await createImageBitmap(c.frames[idx]));
+    return cache.get(key);
+  };
+  const drawFrame = async n => {
+    const f = n % per; if (f === 0) { cache.forEach(b => b.close && b.close()); cache = new Map(); }
+    const imgs = await Promise.all(sl.map((_, i) => frameOf(i, f)));
+    x.drawImage(L.bg, 0, 0);
+    sl.forEach((s, i) => { const src = imgs[i] || photos[i]; if (src) drawPhoto(x, src, inner(s, settings.layout), imgs[i] ? list[i].mirror : src._mirror, fp, fit); });
+    x.drawImage(L.fg, 0, 0);
+  };
+  try {
+    const cfg = HAS_WC && await pickCodec(cv.width, cv.height);
+    if (cfg) {
+      // render offline frame-demi-frame -> MP4 (mulus, tidak tergantung kecepatan perangkat)
+      const samples = []; let desc = null, err = null;
+      const enc = new VideoEncoder({
+        output: (chunk, meta) => { const d = new Uint8Array(chunk.byteLength); chunk.copyTo(d); samples.push({data: d, key: chunk.type === 'key'}); if (meta && meta.decoderConfig && meta.decoderConfig.description && !desc) desc = new Uint8Array(meta.decoderConfig.description); },
+        error: e => { err = e; }
+      });
+      enc.configure(cfg);
+      for (let n = 0; n < total; n++) {
+        if (err) throw err;
+        await drawFrame(n);
+        const fr = new VideoFrame(cv, {timestamp: Math.round(n*1e6/VFPS), duration: Math.round(1e6/VFPS)});
+        enc.encode(fr, {keyFrame: n % (VFPS*2) === 0}); fr.close();
+        while (enc.encodeQueueSize > 4) await wait(5);
+        if (n % 12 === 11) await wait(0); // beri napas ke UI
+      }
+      await enc.flush(); enc.close();
+      if (err) throw err;
+      if (desc && samples.length) return muxMP4(samples, desc, cv.width, cv.height, VFPS);
+    }
+  } catch (e) { console.warn('WebCodecs gagal, pakai MediaRecorder', e); }
+  // cadangan (browser lama): rekam canvas real-time, frame tetap diambil dari daftar frame (bukan video) jadi lebih ringan
+  if (!VID_MIME || !HTMLCanvasElement.prototype.captureStream) return null;
+  const st = cv.captureStream(0), track = st.getVideoTracks()[0], chunks = [];
+  let rec; try { rec = new MediaRecorder(st, {mimeType: VID_MIME, videoBitsPerSecond: VBPS}); } catch (e) { return null; }
+  rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  await drawFrame(0); rec.start(250);
+  const t0 = performance.now();
+  for (let n = 0; n < total; n++) {
+    await drawFrame(n); track.requestFrame && track.requestFrame();
+    await wait(t0 + (n + 1)*1000/VFPS - performance.now());
+  }
+  const blob = await new Promise(r => { rec.onstop = () => r(new Blob(chunks, {type: VID_MIME.split(';')[0]})); rec.stop(); });
+  return blob.size ? blob : null;
 }
 
 async function countdown(n, onStart){
@@ -894,7 +982,7 @@ async function shoot(){
   const n = slotsOf(settings.layout).length;
   for (let i = 0; i < n; i++) {
     liveIndex = i; let rec = null;
-    await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
+    await countdown(settings.timer, () => { if (videoOn()) rec = startRec(); });
     photos[i] = snap(); shutter();
     const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
     await wait(clipRest(rec, i < n - 1 ? 900 : 500));
@@ -909,7 +997,7 @@ async function retakeOne(i){
   if (!stream || video.readyState < 2) { toast('Kamera belum aktif'); return; }
   hoverIdx = -1; photos[i] = null; liveIndex = i; mode = 'shooting'; setUI();
   let rec = null;
-  await countdown(settings.timer, () => { if (videoOn()) rec = startRec(stream); });
+  await countdown(settings.timer, () => { if (videoOn()) rec = startRec(); });
   photos[i] = snap(); shutter();
   const f = $('#flash'); f.classList.remove('go'); void f.offsetWidth; f.classList.add('go');
   await wait(clipRest(rec, 500));
@@ -960,7 +1048,7 @@ function prepVideo(delay){
     prep = {key: vidKey(), job: makeLiveVideo().catch(() => null)};
   }, delay || 0);
 }
-const vidExt = () => VID_MIME.startsWith('video/mp4') ? '.mp4' : '.webm';
+const vidExt = b => ((b && b.type) || VID_MIME).includes('mp4') ? '.mp4' : '.webm';
 const blobToDataURL = b => new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(b); });
 const post = async body => { const j = await (await fetch(settings.api, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body: JSON.stringify(body)})).json(); if (!j.ok) throw new Error(j.error || 'Upload gagal'); return j; };
 async function uploadVideo(){
@@ -969,7 +1057,7 @@ async function uploadVideo(){
   if (sid !== session || !blob) return;
   vs.textContent = '🎬 Mengupload video…';
   try {
-    await post({video: await blobToDataURL(blob), filename: lastName.replace(/\.jpg$/, vidExt())});
+    await post({video: await blobToDataURL(blob), filename: lastName.replace(/\.jpg$/, vidExt(blob))});
     videoDone = true;
     if (sid === session) vs.textContent = '🎬 Video juga tersimpan ✅';
   } catch (e) {
@@ -1003,7 +1091,7 @@ function showQR(url, isFolder){
   autoTimer = setInterval(() => { s--; $('#autoClose').textContent = `Kembali otomatis dalam ${s} detik`; if (s <= 0) closeResult(); }, 1000);
 }
 function closeResult(){ clearInterval(autoTimer); $('#mResult').hidden = true; retake(); }
-function downloadVideo(){ if (!lastVideo) return; const a = document.createElement('a'), u = URL.createObjectURL(lastVideo); a.href = u; a.download = lastName.replace(/\.jpg$/, vidExt()); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000); }
+function downloadVideo(){ if (!lastVideo) return; const a = document.createElement('a'), u = URL.createObjectURL(lastVideo); a.href = u; a.download = lastName.replace(/\.jpg$/, vidExt(lastVideo)); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 10000); }
 function downloadLocal(){ const a = document.createElement('a'); a.href = lastImage; a.download = lastName; document.body.append(a); a.click(); a.remove(); }
 
 /* ---------- UI ---------- */
